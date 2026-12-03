@@ -142,6 +142,13 @@
 
   footer { color: var(--muted); font-size: 12px; margin-top: 44px; border-top: 1px solid var(--grid); padding-top: 14px; max-width: 78ch; }
 
+  .pay-switch { display:inline-flex; align-items:center; gap:8px; font-size:13px; color:var(--ink-2); cursor:pointer; user-select:none; }
+  .pay-switch input { position:absolute; opacity:0; width:1px; height:1px; }
+  .pay-switch .track { position:relative; width:34px; height:20px; border-radius:999px; background:var(--baseline); transition:background .15s; flex:none; }
+  .pay-switch .knob { position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.3); transition:transform .15s; }
+  .pay-switch input:checked + .track { background:var(--s1); }
+  .pay-switch input:checked + .track .knob { transform:translateX(14px); }
+  .pay-switch input:focus-visible + .track { outline:2px solid var(--s1); outline-offset:2px; }
   table.pay-tbl { border-collapse: collapse; font-size: 13px; width: 100%; }
   table.pay-tbl th, table.pay-tbl td { padding: 7px 10px; border-bottom: 1px solid var(--grid); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   table.pay-tbl th { color: var(--ink-2); font-weight: 600; font-size: 12px; }
@@ -616,8 +623,8 @@
   </div>
 
   <div class="tabpanel" id="tab-pay">
-  <p class="section-desc" style="margin-top:0">크레딧 충전 결제 출시 <span id="payFrom"></span> 이후 · <span id="payAsOf"></span> 집계(오늘 포함) · 원화 기준. 앱이 남긴 결제 이벤트로 셈한 <b>추정치</b>라, 공식 정산은 결제 원장(토스페이먼츠 정산 내역)과 맞춰 보세요. · <label class="lv-int"><input type="checkbox" id="payInt"> 사내 추정 계정 포함</label> <span id="payIntNote"></span></p>
-  <div class="filterbar" style="margin-bottom:14px"><div class="chips" id="payWin"><button class="chip on" data-w="all">출시 이후 전체</button><button class="chip" data-w="d7">최근 7일</button><button class="chip" data-w="d30">최근 30일</button></div><span class="frange" id="payRange"></span></div>
+  <p class="section-desc" style="margin-top:0">크레딧 충전 결제 출시 <span id="payFrom"></span> 이후 · <span id="payAsOf"></span> 집계(오늘 포함) · 원화 기준. 앱이 남긴 결제 이벤트로 셈한 <b>추정치</b>라, 공식 정산은 결제 원장(토스페이먼츠 정산 내역)과 맞춰 보세요.</p>
+  <div class="filterbar" style="margin-bottom:14px"><div class="chips" id="payWin"><button class="chip on" data-w="all">출시 이후 전체</button><button class="chip" data-w="d7">최근 7일</button><button class="chip" data-w="d30">최근 30일</button></div><div class="fdiv"></div><label class="pay-switch" title="면접 연습을 5개 이상 계정이 함께 쓴 IP(사내로 추정)의 계정을 포함할지 정합니다."><input type="checkbox" id="payInt" role="switch" checked><span class="track" aria-hidden="true"><span class="knob"></span></span><span>사내 추정 계정 포함</span></label><span id="payIntNote"></span><span class="frange" id="payRange"></span></div>
   <div class="kpis" id="payKpis"></div>
 
   <h2 class="section" style="margin-top:8px">매출</h2>
@@ -1585,7 +1592,7 @@ function renderLive(){
 document.getElementById('lvInt')?.addEventListener('change',e=>{ lvInt=e.target.checked; renderLive(); });
 function liveSync(){ const el=document.getElementById('tab-live'); if(el&&!el.hidden) renderLive(); }
 // ---- 정산 (크레딧 충전 결제) — 자체 기간(출시 이후 · 7일 · 30일), 오늘 집계 시각까지 포함
-let payCharts=[], payInt=false, payWin='all';
+let payCharts=[], payInt=true, payWin='all';
 const won=(v)=>fmt.format(Math.round(v||0))+'원';
 const payProd=(k)=>{ const m=/^CREDIT_(\d+)$/.exec(k||''); return m?m[1]+'크레딧':(k==='?'?'알 수 없음':esc(k)); };
 const PAY_REASON_KO={PAYMENT_REFUND_NOT_ALLOWED:'환불할 수 없는 주문'};
@@ -1602,7 +1609,8 @@ function renderPay(){
   $('payFrom').textContent=PAY.from; $('payAsOf').textContent=new Date(PAY.asOf).toLocaleString('ko-KR');
   $('payRange').textContent=from+' ~ '+PAY.asOfDay;
   const hidN=A.paid.n-W.paid.n, hidAmt=A.paid.amt-W.paid.amt;
-  $('payIntNote').innerHTML=(!payInt&&(hidN||A.refund.n-W.refund.n))?'<span class="sv-small">사내 추정 결제 '+fmt.format(hidN)+'건 · '+won(hidAmt)+' 제외됨</span>':'';
+  const intN=A.paid.n-Wb.ext.paid.n, intAmt=A.paid.amt-Wb.ext.paid.amt;
+  $('payIntNote').innerHTML=intN?'<span class="sv-small">사내 추정 결제 '+fmt.format(intN)+'건 · '+won(intAmt)+(payInt?' 포함됨':' 제외됨')+'</span>':'';
   const net=W.paid.amt-W.refund.amt, f=W.funnel;
   $('payKpis').innerHTML=
     sub(tile('결제 금액'+info('결제 확정 금액 합계(주문번호 기준 중복 제거).'),W.paid.amt,null,null,'원'),'결제 '+fmt.format(W.paid.n)+'건 · 결제한 사람 '+fmt.format(W.payers)+'명')+
@@ -1610,7 +1618,7 @@ function renderPay(){
     sub(tile('순매출'+info('결제 금액 − 환불 금액. PG 수수료·부가세는 빼지 않은 값.'),net,null,null,'원'),'충전 크레딧 순 '+fmt.format(W.paid.cr-W.refund.cr)+'개')+
     sub(tile('결제한 사람당 금액'+info('결제 금액 ÷ 결제한 사람 수(ARPPU).'),W.payers?Math.round(W.paid.amt/W.payers):null,null,null,'원'),'건당 평균 '+(W.paid.n?won(W.paid.amt/W.paid.n):'–'))+
     sub(tile('충전 시작 → 결제'+info('충전을 시작한 사람 중 결제 확정까지 간 비율.'),f[0]?rate(f[3],f[0]):null,null,null,'%'),fmt.format(f[0])+'명 중 '+fmt.format(f[3])+'명 · 주문 '+fmt.format(W.orders)+'건');
-  const emptyNote=(!payInt&&hidN)?' (사내 추정 '+fmt.format(hidN)+'건 제외 · 위 ‘사내 추정 계정 포함’을 켜면 보입니다)':'';
+  const emptyNote=(!payInt&&hidN)?' (사내 추정 '+fmt.format(hidN)+'건 제외 · ‘사내 추정 계정 포함’ 스위치를 켜면 보입니다)':'';
   // 일별
   { const D=(PAY.daily||[]).filter(r=>r.d>=from).map(r=>({d:r.d,...r[k]})), o=baseOptions();
     o.scales.y.ticks.callback=(v)=>fmt.format(v);
