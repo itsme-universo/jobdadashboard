@@ -409,4 +409,79 @@ async function buildLive(db, { to, cutoff = new Date() } = {}) {
     entryKo: PRE_ENTRY_KO, internalAccounts: internal.size, setRows, funnel, usage, leave, preDaily, liveSets, turns, replies, sound, gap, connectFail };
 }
 
-module.exports = { buildActiveUsers, buildInterview, buildTalentPool, buildSurvey, buildCmRange, buildIvDesign, buildLive };
+// 정산(크레딧 충전 결제, 2026-12-03 출시) — 추적 로그(tracking_log) 기준 추정. 공식 정산은 결제 원장(PG)과 대조.
+//  결제 확정 = CREDIT_CHARGE_CONFIRM COMPLETE(POST /v1/payments/toss/confirm), orderId로 중복 제거(orderId는 집계에만 쓰고 반출 안 함)
+//  환불 = ORDER_WITHDRAW COMPLETE(refundAmount·recoveredCredit), 같은 orderId의 결제에 묶어 상품·사내 여부를 가져옴
+//  퍼널(사람, 비로그인은 세션) = 충전 시작 → 상품 선택 → 주문 생성 → 결제 확정, 사람마다 가장 멀리 간 단계
+//  기간 = 전체(출시 이후) · 최근 7일 · 최근 30일(집계 시각 기준, 오늘 포함) — 사람 수는 기간별 중복 제거값을 미리 계산
+const PAY_FROM = '2026-12-03';
+const PAY_STAGES = ['충전 시작', '상품 선택', '주문 생성', '결제 확정'];
+const PAY_METHOD_KO = { card: '카드', easy_pay: '간편결제', transfer: '계좌이체', virtual_account: '가상계좌', mobile: '휴대폰' };
+async function buildPay(db, { cutoff = new Date() } = {}) {
+  const tl = db.collection('tracking_log'), dayOf = (t) => new Date(t.getTime() + 9 * 3600e3).toISOString().slice(0, 10);
+  const { internal } = await internalAccounts(tl, cutoff);
+  const ev = await agg(tl, [{ $match: { timestamp: { $gte: new Date(PAY_FROM + 'T00:00:00+09:00'), $lte: cutoff }, $or: [
+      { eventTarget: { $in: ['CREDIT_CHARGE', 'CREDIT_CHARGE_GATE', 'CREDIT_CHARGE_ORDER', 'CREDIT_CHARGE_RETURN', 'CREDIT_CHARGE_CONFIRM', 'PAYMENT_REFUND', 'PAYMENT_REFUND_PREVIEW', 'ORDER_WITHDRAW', 'CREDIT_SHORTAGE', 'VOUCHER_SHORTAGE'] } },
+      { eventType: 'VISIT', routeName: { $in: ['CAREER_BOARD_MY_WALLET', 'MYPAGE_WALLET', 'CAREER_BOARD_CREDIT_CHARGE'] } }] } },
+    { $project: { _id: 1, e: '$eventTarget', y: '$eventType', r: '$routeName', t: '$timestamp', u: '$userSn', s: '$sessionId',
+      oid: '$metadata.orderId', pc: '$metadata.productCode', amt: '$metadata.amount', cr: '$metadata.creditAmount', pm: '$metadata.paymentMethod', res: '$metadata.result',
+      gate: '$metadata.gate', ra: '$metadata.refundAmount', rc: '$metadata.recoveredCredit', reason: '$metadata.reason', kind: '$metadata.kind' } }, { $sort: { t: 1 } }]);
+  const num = (v) => (Number.isFinite(+v) ? +v : 0);
+  const who = (x) => (x.u > 0 ? 'u' + x.u : 's' + (x.s || x._id));
+  const orders = new Map(), paid = new Map(), refunds = new Map();
+  for (const x of ev) {
+    const d = dayOf(x.t), int = internal.has(x.u) ? 1 : 0, key = x.oid != null ? String(x.oid) : String(x._id);
+    if (x.e === 'CREDIT_CHARGE_ORDER' && x.y === 'COMPLETE' && !orders.has(key)) orders.set(key, { d, pc: x.pc || null, amt: num(x.amt), cr: num(x.cr), int });
+    if (x.e === 'CREDIT_CHARGE_CONFIRM' && x.y === 'COMPLETE' && !paid.has(key)) { const o = orders.get(key);
+      paid.set(key, { d, pc: (o && o.pc) || (x.cr ? 'CREDIT_' + x.cr : '?'), amt: num(x.amt) || (o ? o.amt : 0), cr: num(x.cr) || (o ? o.cr : 0), pm: x.pm || '?', int: int || (o ? o.int : 0), who: who(x) }); }
+    if (x.e === 'ORDER_WITHDRAW' && x.y === 'COMPLETE' && !refunds.has(key)) { const p = paid.get(key);
+      refunds.set(key, { d, pc: p ? p.pc : '?', amt: num(x.ra), cr: num(x.rc), int: p ? p.int : int }); }
+  }
+  // 사람 단위 이벤트 → 기간 집계용 행 [d, who, int, kind, extra]
+  const acts = [];
+  for (const x of ev) {
+    const d = dayOf(x.t), w = who(x), int = internal.has(x.u) ? 1 : 0;
+    let st = -1;
+    if ((x.e === 'CREDIT_CHARGE' && x.y === 'CLICK') || (x.e === 'CREDIT_CHARGE_GATE' && x.y === 'VIEW') || (x.y === 'VISIT' && x.r === 'CAREER_BOARD_CREDIT_CHARGE')) st = 0;
+    if (x.e === 'CREDIT_CHARGE' && x.y === 'CLICK' && x.pc) st = 1;
+    if (x.e === 'CREDIT_CHARGE_ORDER' && x.y === 'COMPLETE') st = 2;
+    if (x.e === 'CREDIT_CHARGE_CONFIRM' && x.y === 'COMPLETE') st = 3;
+    if (st >= 0) acts.push([d, w, int, 'st', st]);
+    if (x.y === 'VISIT' && x.r !== 'CAREER_BOARD_CREDIT_CHARGE') acts.push([d, w, int, 'wallet']);
+    if (x.e === 'CREDIT_CHARGE_GATE') acts.push([d, w, int, 'gate_' + x.y + '_' + (x.gate || '?')]);
+    if (x.e === 'CREDIT_CHARGE_RETURN') acts.push([d, w, int, 'return_' + (x.res || '?')]);
+    if (x.e === 'PAYMENT_REFUND' && x.y === 'CLICK') acts.push([d, w, int, 'refund_start']);
+    if (x.e === 'PAYMENT_REFUND_PREVIEW') acts.push([d, w, int, 'refund_preview']);
+    if (x.e === 'ORDER_WITHDRAW' && x.y === 'FAIL') acts.push([d, w, int, 'refund_fail', String(x.reason || '?').replace(/^error_/, '')]);
+    if (x.e === 'CREDIT_SHORTAGE' && x.y === 'VIEW') acts.push([d, w, int, 'short_credit']);
+    if (x.e === 'VOUCHER_SHORTAGE' && x.y === 'VIEW') acts.push([d, w, int, 'short_voucher_' + (x.kind || '?')]);
+  }
+  const asOfDay = dayOf(cutoff), addD = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const WIN = { all: PAY_FROM, d7: addD(asOfDay, -6), d30: addD(asOfDay, -29) };
+  const money = (rows) => rows.reduce((a, r) => (a.n++, a.amt += r.amt, a.cr += r.cr, a), { n: 0, amt: 0, cr: 0 });
+  const summarize = (from, incInt) => {
+    const ok = (d, int) => d >= from && (incInt || !int);
+    const P = [...paid.values()].filter((r) => ok(r.d, r.int)), R = [...refunds.values()].filter((r) => ok(r.d, r.int));
+    const O = [...orders.values()].filter((r) => ok(r.d, r.int));
+    const A = acts.filter((a) => ok(a[0], a[2]));
+    const maxSt = new Map(); for (const a of A) if (a[3] === 'st') maxSt.set(a[1], Math.max(maxSt.get(a[1]) ?? -1, a[4]));
+    const funnel = PAY_STAGES.map((_, i) => [...maxSt.values()].filter((v) => v >= i).length);
+    const byProduct = {}, byMethod = {};
+    for (const r of P) { const o = (byProduct[r.pc] ??= { n: 0, amt: 0, cr: 0, rn: 0, ramt: 0, rcr: 0 }); o.n++; o.amt += r.amt; o.cr += r.cr;
+      const m = (byMethod[r.pm] ??= { n: 0, amt: 0 }); m.n++; m.amt += r.amt; }
+    for (const r of R) { const o = (byProduct[r.pc] ??= { n: 0, amt: 0, cr: 0, rn: 0, ramt: 0, rcr: 0 }); o.rn++; o.ramt += r.amt; o.rcr += r.cr; }
+    const people = {}; for (const k of new Set(A.map((a) => a[3]))) if (k !== 'st') people[k] = new Set(A.filter((a) => a[3] === k).map((a) => a[1])).size;
+    const failReasons = {}; for (const a of A) if (a[3] === 'refund_fail') failReasons[a[4]] = (failReasons[a[4]] || 0) + 1;
+    return { paid: money(P), refund: money(R), orders: O.length, payers: new Set(P.map((r) => r.who)).size, funnel, byProduct, byMethod, people, failReasons };
+  };
+  const windows = Object.fromEntries(Object.entries(WIN).map(([k, from]) => [k, { from: from < PAY_FROM ? PAY_FROM : from, ext: summarize(from, false), all: summarize(from, true) }]));
+  const days = [...new Set([...paid.values(), ...refunds.values()].map((r) => r.d).concat(acts.map((a) => a[0])))].sort();
+  const daily = days.map((d) => { const one = (incInt) => { const ok = (r) => r.d === d && (incInt || !r.int);
+    const P = [...paid.values()].filter(ok), R = [...refunds.values()].filter(ok), A = acts.filter((a) => a[0] === d && (incInt || !a[2]));
+    return { paid: money(P), refund: money(R), payers: new Set(P.map((r) => r.who)).size, starters: new Set(A.filter((a) => a[3] === 'st').map((a) => a[1])).size,
+      wallet: new Set(A.filter((a) => a[3] === 'wallet').map((a) => a[1])).size }; };
+    return { d, ext: one(false), all: one(true) }; });
+  return { from: PAY_FROM, asOf: cutoff.toISOString(), asOfDay, internalAccounts: internal.size, stages: PAY_STAGES, methodKo: PAY_METHOD_KO, windows, daily };
+}
+
+module.exports = { buildActiveUsers, buildInterview, buildTalentPool, buildSurvey, buildCmRange, buildIvDesign, buildLive, buildPay };

@@ -5,6 +5,7 @@ MongoDB(jobda) 행동 데이터를 집계해 정적 HTML로 서빙하는 대시�
 ## 페이지
 - `/strategy/jobdabehavior/dailyarchive/` — 일별 누적 행동 리포트 (월간 요약·기간 필터·용어 툴팁)
 - `/strategy/jobdabehavior/campaigns/` — 마케팅 캠페인 유입→전환 (발송 규모·CTR·유입 학교)
+- `/` 홈 › **정산** 탭 — 크레딧 충전 결제(2026-12-03~) 결제·환불·순매출·상품·결제 수단·충전 퍼널. 추적 로그 기준 추정치(공식 정산은 결제 원장), 생성기 `features.cjs`의 `buildPay`
 
 ## 브랜치
 - `main` — 배포본
